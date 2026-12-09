@@ -1,27 +1,42 @@
-# Datasets
-datasets
-
-# python
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
 .venv/
-.env/'
-*.ipynb
+venv/
+.env
+.env.*
 
-# Training
+# Datasets and generated outputs
+datasets/
 outputs/
-runs/
-checkpoints/
+logs/
+captures/
+captured/
+floor_results/
+
+# Model weights and engines
 *.pth
 *.pt
+*.ckpt
 *.onnx
+*.onnx.data
 *.engine
+*.plan
+*.safetensors
 
-# IDE
+# Camera calibration (machine-specific)
+configs/camera_calibration.json
+jetank/configs/camera_calibration.json
+
+# IDE / OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db
 
-# ROS 2
-ros2_ws/build/
-ros2_ws/install/
-ros2_ws/log
+# Secrets
+*.pem
+*.key
+id_rsa
+id_ed25519

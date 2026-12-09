@@ -1,0 +1,15 @@
+{
+  "verified": false,
+  "camera": {
+    "width": 320,
+    "height": 240,
+    "fx": 230.0,
+    "fy": 230.0,
+    "cx": 159.5,
+    "cy": 119.5,
+    "height_m": 0.18,
+    "pitch_deg": 25.0,
+    "x_m": 0.0,
+    "y_m": 0.0
+  }
+}
