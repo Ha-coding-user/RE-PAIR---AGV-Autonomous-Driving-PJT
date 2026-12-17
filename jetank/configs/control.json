@@ -1,0 +1,10 @@
+{
+  "lookahead_m": 0.30,
+  "speed_mps": 0.06,
+  "track_m": null,
+  "left_command_per_mps": null,
+  "right_command_per_mps": null,
+  "max_output": 0.20,
+  "timeout_s": 0.20,
+  "hardware_verified": false
+}

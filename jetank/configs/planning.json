@@ -10,5 +10,8 @@
     "goal_y_m": 0.0,
 
     "planning_hz": 5.0,
-    "max_bev_age_sec": 2.0
+    "max_bev_age_sec": 2.0,
+    "verified_clear_front_m": 0.0,
+    "verified_clear_half_width_m": 0.0,
+    "adaptive_goal": false
 }

@@ -107,18 +107,36 @@ class LocalPlanner:
                 self.config["start_y_m"]
             )
 
+        adaptive = goal_xy is None and self.config.get("adaptive_goal", False)
         if goal_xy is None:
             goal_xy = (
                 self.config["goal_x_m"],
                 self.config["goal_y_m"]
             )
 
+        # Only allow an explicitly surveyed launch corridor. Keep all
+        # non-floor evidence, and keep side and far borders blocked.
+        front = self.config.get("verified_clear_front_m", 0.)
+        if front and not 0 < front < goal_xy[0]:
+            raise ValueError("Invalid verified clearance")
+        source = bev
+        if front:
+            pad = int(math.ceil((self.robot_radius + self.safety_margin)
+                                / self.resolution + math.sqrt(2)))
+            source = np.pad(bev, ((0, pad), (0, 0)), constant_values=255)
+            half = self.config["verified_clear_half_width_m"]
+            if not 0 < half <= self.lateral_range:
+                raise ValueError("Invalid verified half-width")
+            edges = np.arange(self.width + 1) * self.resolution - self.lateral_range
+            inside = (edges[:-1] >= -half) & (edges[1:] <= half)
+            strip = source[self.height-int(front/self.resolution):]
+            strip[(strip == 255) & inside] = 0
         costmap = build_costmap(
-            bev,
+            source,
             self.resolution,
             self.robot_radius,
             self.safety_margin
-        )
+        )[:self.height]
 
         start = self.world_to_grid(*start_xy)
         goal = self.world_to_grid(*goal_xy)
@@ -138,13 +156,21 @@ class LocalPlanner:
 
             status = "START_BLOCKED"
 
-        elif costmap[goal] != 0:
+        elif costmap[goal] != 0 and not adaptive:
 
             status = "GOAL_BLOCKED"
 
         else:
 
-            path = astar(costmap, start, goal)
+            candidates = [goal]
+            if adaptive:
+                candidates = sorted(((goal[0], int(c)) for c in
+                                     np.flatnonzero(costmap[goal[0]] == 0)),
+                                    key=lambda node: abs(node[1]-goal[1]))
+            for goal in candidates:
+                path = astar(costmap, start, goal)
+                if path:
+                    break
 
             if path:
                 status = "PATH_FOUND"

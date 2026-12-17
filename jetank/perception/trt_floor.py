@@ -72,6 +72,8 @@ class FloorTRT(object):
         self.stream.synchronize()
         t_infer = time.monotonic()
         logits = self.buffers[self.out_idx]['host'].reshape(self.out_shape)
+        if not np.isfinite(logits).all():
+            raise RuntimeError('Invalid TensorRT logits')
         mask = logits.argmax(axis=1)[0].astype(np.uint8)
         if mask.shape != (self.height, self.width):
             raise RuntimeError('Unexpected output size: {}'.format(mask.shape))

@@ -13,8 +13,11 @@ class FloorBEV(object):
         self.res = float(cfg['resolution_m_per_cell'])
         self.forward = float(cfg['forward_range_m'])
         self.half_width = float(cfg['lateral_half_range_m'])
-        self.rows = int(np.ceil(self.forward / self.res))
-        self.cols = int(np.ceil(2 * self.half_width / self.res))
+        self.rows = int(round(self.forward / self.res))
+        self.cols = int(round(2 * self.half_width / self.res))
+        if (abs(self.rows*self.res-self.forward) > 1e-6 or
+                abs(self.cols*self.res-2*self.half_width) > 1e-6):
+            raise ValueError('Choose whole-cell map dimensions')
         if min(self.rows, self.cols) <= 0 or self.rows * self.cols > 1000000:
             raise ValueError('Unsafe BEV grid dimensions')
         img_to_xy = np.array(cfg['homography_image_to_ground_xy'], dtype=np.float64)
@@ -25,6 +28,7 @@ class FloorBEV(object):
         xy_to_grid = np.array([[0., -1./self.res, self.half_width/self.res],
                                [-1./self.res, 0., self.forward/self.res],
                                [0., 0., 1.]], dtype=np.float64)
+        xy_to_grid[:2, 2] -= .5
         self.H = np.dot(xy_to_grid, img_to_xy)
         corners = np.asarray(cfg['pixel_corners'], dtype=np.float32)
         if corners.shape != (4, 2):
@@ -36,6 +40,8 @@ class FloorBEV(object):
                                              flags=cv2.INTER_NEAREST, borderValue=0) != 0
 
     def project(self, mask):
+        if not np.isin(mask, [0, 1]).all():
+            raise ValueError('Expected binary 0/1 floor mask')
         if mask.shape != (self.height_img, self.width_img):
             raise ValueError('Mask size does not match calibration')
         # 255 unknown; 128 visible but not floor (NOT confirmed occupied); 0 observed floor.

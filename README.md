@@ -1,9 +1,72 @@
-# AGV-SafeNav
+# JETANK 카메라 기반 실내 자율주행
+
+Jetson Nano의 CSI 영상에서 바닥을 분할하고 매 프레임 전방 경로와 좌우 궤도 명령을 계산한다.
+통제된 평탄한 실내에서 저속으로 움직이는 로컬 주행이 목표다. 전역 위치 추정, 목적지 도착, LiDAR, ROS 2는 이 실행 경로에 포함되지 않는다.
+
+## 빠른 실행
+
+저장소를 클론한 뒤 루트에서 실행한다. PC 데모는 Python, NumPy, OpenCV만 사용한다.
+
+```bash
+python -m pip install numpy opencv-python
+python run.py
+```
+
+기본 실행은 가상 바닥 마스크에서 시작해 BEV, 장애물 팽창, A*, Pure Pursuit, 좌우 출력 계산까지 수행한다.
+직진과 좌우 회전은 PATH_FOUND, 차단 상황은 NO_PATH와 좌우 출력 0이 정상이다. 카메라와 모터에 접근하지 않는다.
+
+| 루트에서 실행할 명령 | 용도 |
+|---|---|
+| `python run.py` | 가상 주행 4가지 실행 |
+| `python run.py --check` | 현재 실기 보정값으로 경로 생성 가능 여부 확인 |
+| `python run.py --masks datasets/JETANK/prepared/test/masks` | 로컬에 준비된 0/1 PNG 마스크 재생 |
+| `python3 run.py --live --seconds 30` | Jetson CSI → TensorRT → 경로와 속도 계산, 모터 비활성 |
+| `python3 run.py --drive --seconds 2` | 보정과 안전 검증을 마친 Jetson에서만 모터 구동 |
+| `python jetank/test_autonomous.py -v` | 자동 테스트 실행 |
+
+Jetson에서는 기존 JetBot, PyCUDA, TensorRT 환경에 엔진을 별도 배치한다.
+[실기 설정과 검증 절차](jetank/README.md)를 먼저 확인한다. 기본 엔진 경로는
+`jetank/models/lraspp_floor_jetank_fp16.engine`이다. 엔진과 데이터셋은 Git에서 제외한다.
+
+## 코드 구성
+
+- [run.py](run.py)는 저장소 공통 실행 파일이다.
+- [jetank/autonomous_app.py](jetank/autonomous_app.py)는 카메라 입력, 추론, 경로 생성, 제어를 한 루프에서 실행한다.
+- [jetank/configs](jetank/configs)는 보정, 경로 계획, 제어 설정을 담는다.
+- [jetank/simulation.py](jetank/simulation.py)는 PC 데모에만 가상 보정과 모터 계수를 사용한다.
+- `tools/run_pipeline.py`는 기존 PC 연구용 파이프라인이다. JETANK 실행에 별도로 호출할 필요가 없다.
+
+**현재 인계 상태** — 통합 코드와 PC 테스트를 완료했다. 기존 보정으로는 출발할 수 없다.
+보정 사각형이 전방 58.8~81.3cm, 폭 15cm에 한정되어 폭 20cm인 기체가 지나갈 수 없다.
+기본 설정에서 전체 바닥 가정과 실제 저장 마스크 30장 모두 START_BLOCKED였다.
+보정을 바꾸기 전에는 모터를 켜지 않는다.
+
+## 남은 작업 순서
+
+- [x] CSI → TensorRT → BEV → Costmap → A* → Pure Pursuit → 차동 구동을 메모리에서 연결
+- [x] 독립 프로세스에 모터 제어와 명령 만료 처리 구현
+- [x] PC에서 가상 입력 및 모의 장치 테스트 12개 통과
+- [ ] 카메라 고정 후 넓은 표식 촬영, 보정 JSON 갱신, 독립 측정점 오차 5cm 이하 확인
+- [ ] 기체 치수와 관측 사각지대를 확인하고 전체 바닥 검사에서 PATH_FOUND 확인
+- [ ] Jetson에 엔진을 배치하고 모터 없이 실제 영상의 직진·좌회전·우회전·막힘 확인
+- [ ] 궤도 간격, 양쪽 방향과 출력 대비 속도 실측 후 제어 설정 입력
+- [ ] 기체를 띄워 카메라 단절, 추론 지연, 경로 소실, 종료 시 실제 정지 검증
+- [ ] 폐쇄 코스에서 직진 → 곡선 → 정적 장애물 → 통과 불가 순으로 저속 시험
+- [ ] FPS, 지연, 정지 시간과 거리, 주행 성공률, 충돌 횟수 및 시연 영상 기록
+
+[실행 명령과 보정 절차](jetank/README.md) · [통합 앱](jetank/autonomous_app.py) · [계획 설정](jetank/configs/planning.json) · [제어 설정](jetank/configs/control.json)
+
+---
+
+## 초기 연구 계획과 데이터 준비 기록
+
+아래는 초기 단계의 학습 환경과 장기 확장 계획이다. 현재 시연 범위와 진행 상태는 위 체크리스트를 따른다.
+### AGV-SafeNav
 
 **Reliability-aware Camera–LiDAR Fusion for Safe Autonomous Navigation**  
 카메라 기반 주행 가능 영역 인식에서 시작해, ROS 2/Nav2 기반 AGV 자율주행, Camera–LiDAR 센서 융합, 센서 열화 대응, 동적 장애물 추적, 실시간성 검증으로 확장하는 프로젝트입니다.
 
-> **현재 단계:** Phase 1 — ADE20K를 이용한 **Binary Floor Segmentation Baseline** 데이터 파이프라인 구축.  
+> **초기 단계:** Phase 1 — ADE20K를 이용한 **Binary Floor Segmentation Baseline** 데이터 파이프라인 구축.
 > **현재 학습 환경:** Windows, NVIDIA GeForce RTX 5060 Ti 1개, Python 3.11.  
 > **실증 예정 플랫폼:** JETANK / Jetson Nano (Ubuntu 18.04.5, JetPack 4.5, L4T R32.5.0). 현재 LiDAR와 AGV 실기 사용이 제한되어 있으므로 PC에서 Baseline을 먼저 개발합니다.
 
@@ -339,7 +402,7 @@ git push origin main
 
 실제로 존재하는 파일만 `git add`하세요. 데이터셋의 재배포 가능 여부와 사용 조건은 공식 배포 안내를 확인합니다.
 
-## 10. 현재 진행 상태 / 다음 작업
+## 10. 초기 연구 체크리스트 (작성 당시 기준)
 
 - [x] 프로젝트 목표 및 단계별 아키텍처 정의
 - [x] ADE20K → Binary Floor Mask 전처리 코드 구성
