@@ -85,17 +85,18 @@ class Navigation(unittest.TestCase):
         model = trt.FloorTRT.return_value
         model.width, model.height = 320, 240
         stats = {"total_ms": 1.}
-        model.predict.side_effect = [(self.mask, stats), (self.mask*0, stats)]
-        frames = iter([0, 1])
+        model.predict.side_effect = [(self.mask, stats)]*2 + [(self.mask*0, stats)]
+        frames = iter([0, 1, 2])
         camera.JetBotCamera.return_value.read_fresh.side_effect = lambda: (
             time.monotonic(), np.full((240, 320, 3), next(frames), np.uint8))
         modules = {"camera.jetbot_source": camera, "perception.trt_floor": trt}
-        with patch.dict("sys.modules", modules), patch("sys.argv", ["app", "--drive", "--engine", __file__]), \
+        with patch.dict("sys.modules", modules), patch("sys.argv", ["app", "--drive", "--engine", __file__, "--start", "0", "0", "--end", ".7", "0"]), \
                 patch.object(app, "setup", return_value=(self.b, self.p, self.c)), \
                 patch.object(app, "MotorController", return_value=motor), \
                 patch.object(app.signal, "signal"):
-            with self.assertRaisesRegex(SystemExit, "STOP START_BLOCKED"):
-                app.main()
+            with patch("navigation.Navigation.save"), patch("mapping.floor_motion.FloorMotion.update",
+                    return_value=(np.zeros(2), 0.)):
+                self.assertEqual(app.main(), 1)
         motor.move.assert_called_once()
         motor.close.assert_called_once()
         model.close.assert_called_once()
@@ -107,6 +108,35 @@ class Navigation(unittest.TestCase):
         supervise(robot, pipe, self.c)
         self.assertEqual(robot.stop.call_count, 2)
         robot.set_motors.assert_called_once()
+
+    def test_global_tracking(self):
+        from navigation import Navigation as Navigator
+        nav = Navigator(self.b, self.p, self.c, [1., 2.], [1., 2.7], 90.)
+        frame = np.random.RandomState(12).randint(0, 256, (240, 320, 3)).astype(np.uint8)
+        for i in range(34):
+            status, v, w = nav.step(np.roll(frame, 4*i, axis=0), self.mask)
+            if status == "ARRIVED":
+                break
+            self.assertEqual(status, "PATH_FOUND")
+        self.assertEqual(status, "ARRIVED")
+        self.assertEqual((v, w), (0., 0.))
+        np.testing.assert_allclose(nav.xy, [1., 2.+.02*i], atol=.01)
+
+    def test_saved_map(self):
+        import tempfile
+        from pathlib import Path
+        from navigation import Navigation as Navigator
+        nav = Navigator(self.b, self.p, self.c, [0, 0], [2, 0])
+        frame = np.random.RandomState(12).randint(0, 256, (240, 320, 3)).astype(np.uint8)
+        self.assertEqual(nav.step(frame, self.mask), ("GOAL_UNKNOWN", 0., 0.))
+        with tempfile.TemporaryDirectory() as tmp:
+            nav.save(tmp, "GOAL_UNKNOWN")
+            other = Navigator(self.b, self.p, self.c, [0, 0], [.7, 0],
+                              source=Path(tmp)/"map.npz")
+            np.testing.assert_array_equal(nav.grid, other.grid)
+            self.assertEqual(other.step(frame, self.mask)[0], "PATH_FOUND")
+            self.assertEqual(other.step(frame*0, self.mask), ("TRACKING_LOST", 0., 0.))
+            self.assertEqual(other.step(frame, self.mask)[1:], (0., 0.))
 
     def test_timeout(self):
         for age in (0, 1):

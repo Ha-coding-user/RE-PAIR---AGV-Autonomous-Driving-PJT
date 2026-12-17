@@ -1,7 +1,7 @@
 # JETANK 카메라 기반 실내 자율주행
 
 Jetson Nano의 CSI 영상에서 바닥을 분할하고 매 프레임 전방 경로와 좌우 궤도 명령을 계산한다.
-통제된 평탄한 실내에서 저속으로 움직이는 로컬 주행이 목표다. 전역 위치 추정, 목적지 도착, LiDAR, ROS 2는 이 실행 경로에 포함되지 않는다.
+[지도 작성과 출발점·목적지 입력](../README.md)은 저장소 루트에서 실행한다. 이 문서는 장치 보정과 실기 시험 절차를 다룬다.
 
 **현재 인계 상태** — 통합 코드와 PC 테스트를 완료했다. 기존 보정으로는 출발할 수 없다.
 보정 사각형이 전방 58.8~81.3cm, 폭 15cm에 한정되어 폭 20cm인 기체가 지나갈 수 없다.
@@ -12,7 +12,7 @@ Jetson Nano의 CSI 영상에서 바닥을 분할하고 매 프레임 전방 경�
 
 - [x] CSI → TensorRT → BEV → Costmap → A* → Pure Pursuit → 차동 구동을 메모리에서 연결
 - [x] 독립 프로세스에 모터 제어와 명령 만료 처리 구현
-- [x] PC에서 가상 입력 및 모의 장치 테스트 12개 통과
+- [x] PC에서 가상 입력 및 모의 장치 테스트 14개 통과
 - [ ] 카메라 고정 후 넓은 표식 촬영, 보정 JSON 갱신, 독립 측정점 오차 5cm 이하 확인
 - [ ] 기체 치수와 관측 사각지대를 확인하고 전체 바닥 검사에서 PATH_FOUND 확인
 - [ ] Jetson에 엔진을 배치하고 모터 없이 실제 영상의 직진·좌회전·우회전·막힘 확인
@@ -58,6 +58,11 @@ PC에서 저장된 320×240 단일 채널 0/1 PNG를 다시 검사하려면 jeta
 | NO_PATH | 출발점과 목표 사이 통로의 연결 여부 |
 | ARC_BLOCKED | 추종 거리와 회전 궤적의 여유 공간 |
 | CAMERA_TIMEOUT / CAMERA_STALE | CSI 입력, 중복 프레임, 카메라 점유, 수신 지연 |
+| TRACKING_LOST | 바닥 무늬, 조명, 흔들림과 보정 영역을 확인하고 실제 위치에서 다시 시작 |
+| GOAL_UNKNOWN | 목적지 주변을 먼저 수동으로 관측하고 지도를 다시 저장 |
+| LOCAL_BLOCKED | 현재 시야에서 추종 궤적의 안전 여유를 확보할 수 없음 |
+| OUT_OF_MAP | 12m 지도 범위를 벗어났으므로 새 지도 작성 |
+| ARRIVED | 추정 위치가 목적지 반경 8cm 안에 들어와 정지 |
 | STALE | 추론과 계획 소요 시간, 엔진 크기, Jetson 부하 |
 
 목표는 10 FPS 이상, 종단 지연 100ms 이하, 입력 중단 후 250ms 이내 정지 명령이다.
@@ -92,13 +97,12 @@ PC로 사진을 옮긴 뒤 저장소 루트에서 아래 예시의 수치를 실
     python3 check_projection.py points.csv
 
 최대 오차 목표는 5cm다. 카메라 위치가 바뀌면 재보정한다.
-configs/planning.json의 로봇 크기와 목표를 확인한다. adaptive_goal을 true로 설정하면
-목표가 막혔을 때 같은 전방 거리에서 가장 가까운 도달 가능 열을 찾는다.
+configs/planning.json의 로봇 실측 치수를 확인한다. adaptive_goal은 로컬 검사에만 적용한다. 전역 주행에서는 --end로 입력한 목적지를 유지한다.
 
 verified_clear_front_m 및 verified_clear_half_width_m는 기본 0이다.
 두 값을 활성화하면 매 프레임 로봇 뒤쪽 팽창 범위와 지정한 전방 거리까지,
 지정한 좌우 반폭 안의 미관측 셀을 빈 공간으로 가정한다. 관측된 비바닥은 유지한다.
-이 가정은 로봇과 함께 이동한다. 출발 때만 확인하면 이후 장애물이 사각지대에 들어갈 수 있다.
+로컬 검사에서 이 가정은 로봇과 함께 이동한다. 누적 지도에는 첫 프레임에서만 출발 주변을 반영한다. 출발 때만 확인하면 이후 장애물이 사각지대에 들어갈 수 있다.
 전체 주행 구간에서 해당 공간을 계속 비워 둘 수 있는 통제된 코스에서만 사용한다.
 전방 값은 관측 시작 거리까지로 제한하고 lookahead_m보다 짧게 둔다.
 사각지대를 보장할 수 없으면 모터를 켜지 않는다. --check에서 PATH_FOUND를 확인한다.
@@ -112,9 +116,9 @@ verified_clear_front_m 및 verified_clear_half_width_m는 기본 0이다.
 
 기본은 DRY RUN이다. 카메라는 traitlets value 변경 이벤트를 사용한다.
 상태와 v(m/s), w(rad/s), 평균 FPS, 추론과 계획 시간, 프레임 수신 이후 지연을 출력한다.
-센서 노출부터 수신까지의 지연은 포함하지 않는다. 파일 저장이나 스트리밍은 하지 않는다.
+센서 노출부터 수신까지의 지연은 포함하지 않는다. 정상 종료 시 지도와 마지막 화면을 저장한다.
 planning_hz와 max_bev_age_sec는 기존 파일 기반 앱 전용이다.
-직진과 양쪽 회전, 막힌 길에서 명령을 확인한다. ARC_BLOCKED는 추종 원호가 막힌 경우다.
+목적지를 생략하면 지도만 작성한다. --start 0 0 --end 0.70 0 등의 좌표를 추가하여 직진과 양쪽 회전, 막힌 길에서 명령을 확인한다. ARC_BLOCKED는 추종 원호가 막힌 경우다.
 
 ## 3. 모터 검증과 짧은 시연
 
@@ -125,116 +129,13 @@ configs/control.json의 track_m은 좌우 궤도 중심 간격이다.
 선형 근사이므로 마찰과 배터리 상태에 따라 달라진다. 최대 출력과 실제 속도도 확인한다.
 검증 후 hardware_verified를 true로 바꾼다. 실제 구동은 --drive를 명시한 경우에만 가능하다.
 
-    python3 autonomous_app.py --drive --seconds 2
+    python3 autonomous_app.py --drive --start 0 0 --end 0.70 0 --seconds 2
 
 먼저 궤도를 띄우고 Ctrl+C, 영상 중단, 추론 정지 때 궤도가 멈추는지 확인한다.
 독립 모터 프로세스는 프레임 수신 후 기본 200ms 내 갱신이 없으면 정지를 요청하고 종료한다.
 오류 후에는 재실행해야 한다. 실제 정지 시간과 거리는 별도 측정한다.
 OS 정지, 모터 프로세스 자체 중단, 드라이버 통신 정지에는 소프트웨어 정지를 보장할 수 없다.
 물리적 전원 차단 수단을 준비하고 사람이 없는 평탄한 폐쇄 코스에서 짧게 시험한다.
-바닥 분할은 장애물이나 낙차를 놓칠 수 있다. 전역 목적지 도착 기능은 없다.
+바닥 분할은 장애물이나 낙차를 놓칠 수 있다. 저장 지도에서 출발할 때는 실제 기체 위치와 방향을 입력 좌표에 맞춘다.
 
 ---
-
-## 부록 — 기존 app.py 인식 미리보기 전용 절차
-
-## 폴더
-
-```text
-JETANK_SafeNav/
-├── app.py                         # 한 번에 실행하는 진입점
-├── camera/
-│   ├── __init__.py
-│   └── jetbot_source.py           # CSI 카메라 어댑터
-├── perception/
-│   ├── __init__.py
-│   └── trt_floor.py               # TensorRT 7 + PyCUDA, 버퍼 재사용
-├── visualization/
-│   ├── __init__.py
-│   ├── render.py                  # RGB / binary mask / overlay
-│   └── mjpeg_server.py            # 실시간 브라우저 미리보기
-├── models/
-│   └── lraspp_floor_fp16.engine   # 사용자가 빌드한 엔진 배치
-├── outputs/                       # 저장된 프레임
-└── README.md
-```
-
-## JETANK 호스트에서 설치 및 배치
-
-노트북에서 ZIP을 JETANK 홈 폴더로 `scp`하고, 호스트에서 `unzip`합니다.
-
-```bash
-mkdir -p ~/agv_projects
-unzip ~/JETANK_SafeNav.zip -d ~/agv_projects
-sudo docker cp ~/agv_projects/JETANK_SafeNav jetbot_jupyter:/workspace/
-```
-
-기존 엔진은 이미 `/workspace/lraspp_floor_fp16.engine`에 있으므로, 컨테이너 내부에서 복사합니다.
-
-```bash
-sudo docker exec jetbot_jupyter mkdir -p /workspace/JETANK_SafeNav/models
-sudo docker exec jetbot_jupyter cp /workspace/lraspp_floor_fp16.engine /workspace/JETANK_SafeNav/models/
-```
-
-컨테이너 속 `/workspace/JETANK_SafeNav`의 코드가 호스트에 자동으로 동기화되는지는 Docker 마운트 구성에 따라 다릅니다. `docker cp`로 복사한 것은 컨테이너 파일시스템에만 존재할 수 있으므로 **원본 코드와 결과 파일은 반드시 호스트/노트북에도 백업**하세요.
-
-## 실행
-
-```bash
-sudo docker exec -it jetbot_jupyter bash
-cd /workspace/JETANK_SafeNav
-python3 app.py --engine models/lraspp_floor_fp16.engine --max-frames 0 --save-every 120 --preview-fps 5
-```
-
-`--max-frames 0`은 `Ctrl+C`까지 실행. `--save-every 0`이면 저장하지 않습니다. 기본적으로 카메라 배열이 BGR이라고 가정합니다. 실제 결과 색상이 뒤바뀌면 `--camera-color rgb`로 재실행하세요. **동시에 카메라를 여는 다른 JetBot 프로그램이 없어야 합니다.**
-
-## 브라우저에서 실시간 확인
-
-`app.py`는 컨테이너의 `0.0.0.0:8088`에서 MJPEG 페이지를 제공합니다. Docker 컨테이너의 네트워크 모드에 따라 JETANK 호스트의 `192.168.0.2:8088`로 바로 접근할 수 **없을 수 있습니다**.
-
-노트북에서 안정적으로 접속하려면 **SSH 터널**을 권장합니다. JETANK 호스트에서 컨테이너 IP를 알아냅니다.
-
-```bash
-sudo docker inspect -f '{{.HostConfig.NetworkMode}}' jetbot_jupyter
-sudo docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' jetbot_jupyter
-```
-
-- NetworkMode가 `host`라면 Windows PowerShell에서 `ssh -N -L 8088:127.0.0.1:8088 jetbot@192.168.0.2` 실행.
-- NetworkMode가 `bridge`라면 `172.x.x.x` 형태의 컨테이너 IP가 보통 확인됩니다. 예를 들어 `172.17.0.2`라면 Windows에서 `ssh -N -L 8088:172.17.0.2:8088 jetbot@192.168.0.2` 실행. **IP는 실제 출력으로 교체**하세요.
-
-터널을 실행한 Windows 터미널을 열어 둔 채 브라우저에서 <http://127.0.0.1:8088> 접속합니다. 페이지에서 RGB / Floor Mask / Overlay를 실시간으로 보고 `Download latest frame`으로 최신 패널을 JPG로 저장할 수 있습니다. 카메라 스트리밍 실행 중에만 페이지가 열립니다.
-
-## 저장된 결과를 호스트 및 노트북으로 복사
-
-JETANK **호스트 터미널**에서:
-
-```bash
-sudo docker cp jetbot_jupyter:/workspace/JETANK_SafeNav/outputs ~/jetank_floor_outputs
-```
-
-Windows PowerShell에서:
-
-```powershell
-scp -r jetbot@192.168.0.2:~/jetank_floor_outputs .
-```
-
-## 메모리/성능 모니터링
-
-JETANK 별도 터미널:
-
-```bash
-tegrastats --interval 1000
-sudo docker stats --no-stream jetbot_jupyter
-```
-
-- TensorRT 엔진과 DMA 버퍼는 시작 시 한 번만 적재/할당합니다.
-- 카메라는 최신 `camera.value`만 읽습니다. 단, JetBot Camera 내부 버퍼의 정책은 별도로 확인해야 합니다.
-- 브라우저 MJPEG 인코딩은 기본 5FPS로 제한하여 CPU 부하를 줄입니다.
-- `loop_fps`는 처리 반복 횟수로, **새 카메라 프레임의 실제 FPS를 뜻하지 않습니다**.
-- `process_ms`는 RGB 정규화부터 출력 마스크 생성까지이며, HTTP JPEG 인코딩·카메라 수신 지연은 제외합니다.
-- 이미지 저장은 SD 카드 수명을 위해 제한된 빈도로 수행합니다.
-
-## 주의
-
-- 이 단계는 모터를 **제어하지 않습니다**.
-- Floor mask의 `1`은 이동 가능이 확정된 공간이 아닙니다.

@@ -43,4 +43,14 @@ def demo():
             ok &= status == "NO_PATH" and left == right == 0
         else:
             ok &= min(left, right) > 0 and (left == right if not goal else (right-left)*goal > 0)
-    return 0 if ok else 1
+    from navigation import Navigation
+    nav = Navigation(bev, planner, cfg, [0., 0.], [.7, 0.])
+    texture = np.random.RandomState(12).randint(0, 256, (240, 320, 3)).astype(np.uint8)
+    for i in range(34):
+        status, v, w = nav.step(np.roll(texture, i*4, axis=0), np.ones_like(mask))
+        if status != "PATH_FOUND":
+            break
+    folder = Path(__file__).resolve().parents[1]/"outputs/demo"
+    nav.save(folder, status)
+    print("Synthetic camera replay:", status, nav.xy, folder/"bev.png")
+    return 0 if ok and status == "ARRIVED" else 1

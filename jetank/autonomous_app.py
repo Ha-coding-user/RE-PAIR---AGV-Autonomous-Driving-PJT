@@ -68,6 +68,14 @@ def main():
     parser.add_argument("--engine", default=str(ROOT / "models/lraspp_floor_jetank_fp16.engine"))
     parser.add_argument("--camera-color", choices=["rgb", "bgr"], default="bgr")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--video", type=Path, help="Offline ONNX replay")
+    parser.add_argument("--onnx", type=Path, default=ROOT.parent/"outputs/lraspp_floor_jetank_opset11.onnx")
+    parser.add_argument("--start", type=float, nargs=2, metavar=("X", "Y"))
+    parser.add_argument("--end", type=float, nargs=2, metavar=("X", "Y"))
+    parser.add_argument("--yaw", type=float, default=0., help="Initial heading in degrees")
+    parser.add_argument("--map", type=Path, help="Previously recorded map.npz")
+    parser.add_argument("--output", type=Path, default=ROOT.parent/"outputs/navigation")
+    parser.add_argument("--show", action="store_true")
     mode.add_argument("--live", action="store_true", help="Live CSI dry run, no motors")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--masks", type=Path, help="Replay 0/1 PNG masks without motors")
@@ -76,7 +84,23 @@ def main():
     args = parser.parse_args()
     if not 0 < args.seconds <= 300:
         parser.error("Duration must be in (0, 300] seconds")
+    if args.drive and (args.start is None or args.end is None):
+        parser.error("--drive requires --start X Y --end X Y")
+    if args.map and args.start is None:
+        parser.error("Provide the measured --start and heading for the saved map")
+    if args.check or args.masks:
+        if args.start or args.end or args.map or args.show:
+            parser.error("Use --live or --video for global navigation")
     bev, planner, cfg = setup(args.calibration, args.drive)
+    nav = None
+    if not (args.check or args.masks):
+        if args.map and args.map.resolve() == (args.output/"map.npz").resolve():
+            parser.error("Choose a separate --output to preserve the input map")
+        from navigation import Navigation
+        nav = Navigation(bev, planner, cfg, args.start or [0., 0.], args.end, args.yaw, args.map)
+        if args.video:
+            from video_replay import replay_video
+            return replay_video(args, nav)
     test = process(np.ones((bev.height_img, bev.width_img), np.uint8), bev, planner, cfg)
     print("All-floor geometry check:", test, "visible cells:", int(bev.grid_roi.sum()))
     if args.masks is not None:
@@ -96,10 +120,21 @@ def main():
             raise ValueError("Engine/calibration mismatch")
         camera = JetBotCamera(model.width, model.height, args.camera_color)
         stack.callback(camera.close)
+        status = "NO_FRAME"
+
+        def save_result():
+            if nav.preview is not None:
+                nav.save(args.output, status)
+
+        # ExitStack closes the motor pipe before writing any files, even on Ctrl+C.
+        stack.callback(save_result)
         motor = MotorController(cfg) if args.drive else None
         if motor:
             stack.callback(motor.close)
         print("DRIVE" if motor else "DRY RUN", flush=True)
+        if args.show:
+            import cv2
+            stack.callback(cv2.destroyAllWindows)
         camera.watch()
         start = last = report = time.monotonic()
         count = 0
@@ -122,26 +157,37 @@ def main():
                 raise ValueError("Camera/calibration mismatch")
             mask, stats = model.predict(frame)
             t = time.monotonic()
-            status, v, w = process(mask, bev, planner, cfg)
+            status, v, w = nav.step(frame, mask)
             now = time.monotonic()
             if now - stamp >= cfg["timeout_s"]:
                 status, v, w = "STALE", 0., 0.
+            count += 1
+            statuses[status] += 1
+            peak_ms = max(peak_ms, (time.monotonic()-stamp)*1000)
+            if motor and count == 1 and v:
+                # Require a second frame with confirmed relative motion tracking.
+                continue
             if motor:
                 if now - start >= args.seconds:
                     break
                 if not v:
-                    raise SystemExit("STOP " + status)
+                    print("STOP", status)
+                    break
                 motor.move(stamp, v, w)
-            count += 1
-            statuses[status] += 1
-            peak_ms = max(peak_ms, (time.monotonic()-stamp)*1000)
+            if args.show:
+                cv2.imshow("Camera BEV", nav.panel(status))
+                if cv2.waitKey(1) == 27:
+                    break
+            if nav.failed or status == "ARRIVED":
+                break
             if count == 1 or now - report >= 1:
                 print("{} v={:.3f} w={:.3f} fps={:.1f} infer={:.1f} plan={:.1f} loop={:.1f}ms".format(
                     status, v, w, count/(now-start), stats["total_ms"],
                     (now-t)*1000, (time.monotonic()-stamp)*1000), flush=True)
                 report = now
+    print(status, nav.xy)
     print("Frames:", count, dict(statuses), "peak_ms={:.1f}".format(peak_ms))
-    return int(not statuses["PATH_FOUND"])
+    return int(status not in ("MAPPING", "ARRIVED", "PATH_FOUND"))
 
 
 if __name__ == "__main__":
