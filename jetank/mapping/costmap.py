@@ -1,6 +1,8 @@
+import math
+
 import cv2
 import numpy as np
-import math
+
 
 FREE = 0
 INFLATED = 80
@@ -8,31 +10,55 @@ BLOCKED = 100
 UNKNOWN = 255
 
 
-def build_costmap(bev, resolution, robot_radius, safety_margin):
+def build_costmap(
+    bev,
+    resolution,
+    robot_radius,
+    safety_margin=0.03
+):
     if bev.ndim != 2:
         raise ValueError("BEV must be a 2D grid")
 
-    if resolution <= 0 or robot_radius <= 0 or safety_margin < 0:
+    if resolution <= 0:
+        raise ValueError("Invalid resolution")
+
+    if robot_radius <= 0 or safety_margin < 0:
         raise ValueError("Invalid footprint parameters")
 
     if not np.isin(bev, [0, 128, 255]).all():
-        raise ValueError("Unexpected BEV values")
+        raise ValueError(
+            "Unexpected BEV values: {}".format(np.unique(bev))
+        )
 
-    costmap = np.full(bev.shape, UNKNOWN, dtype=np.uint8)
+    # Initialize costmap
+    costmap = np.full(
+        bev.shape,
+        UNKNOWN,
+        dtype=np.uint8
+    )
 
+    # BEV -> Costmap
     costmap[bev == 0] = FREE
     costmap[bev == 128] = BLOCKED
+    costmap[bev == 255] = UNKNOWN
 
-    # Inflate non-floor and unknown regions.
-    radius = int(math.ceil(
-        (robot_radius + safety_margin) / resolution
-    ))
+    # Conservative inflation radius, including cell extent
+    inflation_radius = robot_radius + safety_margin
 
+    radius_cells = int(
+        math.ceil(inflation_radius / resolution + math.sqrt(2))
+    )
+
+    # Non-floor and unknown are not traversable
     blocked = (costmap != FREE).astype(np.uint8)
 
+    # Inflation kernel
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE,
-        (2 * radius + 1, 2 * radius + 1)
+        (
+            radius_cells * 2 + 1,
+            radius_cells * 2 + 1
+        )
     )
 
     inflated = cv2.dilate(
@@ -42,15 +68,25 @@ def build_costmap(bev, resolution, robot_radius, safety_margin):
         borderValue=1
     )
 
-    costmap[(costmap == FREE) & (inflated > 0)] = INFLATED
+    inflation_mask = (
+        (costmap == FREE) &
+        (inflated > 0)
+    )
+
+    costmap[inflation_mask] = INFLATED
 
     return costmap
 
 
 def visualize_costmap(costmap):
     h, w = costmap.shape
-    image = np.zeros((h, w, 3), dtype=np.uint8)
 
+    image = np.zeros(
+        (h, w, 3),
+        dtype=np.uint8
+    )
+
+    # BGR colors
     image[costmap == FREE] = (70, 180, 70)
     image[costmap == INFLATED] = (0, 165, 255)
     image[costmap == BLOCKED] = (0, 0, 220)
